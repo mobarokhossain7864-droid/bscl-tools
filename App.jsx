@@ -472,10 +472,6 @@ export default function App() {
     </section>
   );
 
-  const Field = props => (
-    <input {...props} style={{ ...styles.input, ...props.style }} />
-  );
-
   const Button = ({ children, onClick, disabled, secondary }) => (
     <button
       onClick={onClick}
@@ -1210,3 +1206,11 @@ const styles = {
     fontSize: 13
   }
 };
+function Field(props) {
+  return (
+    <input
+      {...props}
+      style={{ ...styles.input, ...props.style }}
+    />
+  );
+}
