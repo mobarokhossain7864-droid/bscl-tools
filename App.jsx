@@ -246,6 +246,7 @@ export default function App() {
   console.error("LOGIN ERROR:", e.code, e.message);
   setError(e.code + ": " + e.message);
     }
+  };
 
   const logout = async () => {
     try {
