@@ -21,7 +21,7 @@ import {
 } from "firebase/firestore";
 
 import { initializeApp, deleteApp } from "firebase/app";
-import app, { auth, db } from "./src/firebase";
+import app, { auth, db } from "./src/firebase.js";
 
 const today = () => new Date().toISOString().slice(0, 10);
 
