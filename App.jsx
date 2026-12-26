@@ -243,9 +243,9 @@ export default function App() {
         password
       );
     } catch (e) {
-      setError("Login failed. Check your User ID and Password.");
+  console.error("LOGIN ERROR:", e.code, e.message);
+  setError(e.code + ": " + e.message);
     }
-  };
 
   const logout = async () => {
     try {
