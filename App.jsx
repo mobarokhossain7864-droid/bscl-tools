@@ -464,6 +464,20 @@ export default function App() {
             {users.filter(u => u.role === "sr").length === 0 && <p>No SR added yet.</p>}
           </Card>
 
+          
+          <Button onClick={() => exportSalesReport(sales, users)}>
+  Export Sales Excel
+</Button>
+
+<Button onClick={() => exportRanking(users, sales)}>
+  Export SR Ranking
+</Button>
+
+<Button onClick={() => window.print()}>
+  Print / Save PDF
+</Button>
+
+
           <Card title="Zone Sales History">
             {sales.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(s => (
               <div key={s.id} style={styles.history}>
