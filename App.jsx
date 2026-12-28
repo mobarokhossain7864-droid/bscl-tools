@@ -598,3 +598,76 @@ const styles = {
     borderRadius: 8
   }
 };
+function downloadCSV(filename, rows) {
+  const csv = rows
+    .map(row =>
+      row.map(value =>
+        `"${String(value ?? "").replace(/"/g, '""')}"`
+      ).join(",")
+    )
+    .join("\n");
+
+  const blob = new Blob(["\uFEFF" + csv], {
+    type: "text/csv;charset=utf-8;"
+  });
+
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportSalesReport(sales, users) {
+  const rows = [
+    ["SR Name", "Date", "Daily Sales"]
+  ];
+
+  sales.forEach(sale => {
+    const sr = users.find(u => u.id === sale.userId);
+    rows.push([
+      sr?.name || sale.srName || "SR",
+      sale.date,
+      Number(sale.amount || 0)
+    ]);
+  });
+
+  downloadCSV("BSCL_Sales_Report.csv", rows);
+}
+
+function exportRanking(users, sales) {
+  const ranking = users
+    .filter(u => u.role === "sr" && u.active !== false)
+    .map(u => {
+      const total = sales
+        .filter(s => s.userId === u.id)
+        .reduce((sum, s) => sum + Number(s.amount || 0), 0);
+
+      const target = Number(u.target || 0);
+
+      return {
+        name: u.name || u.email,
+        target,
+        total,
+        achievement: target ? total / target * 100 : 0
+      };
+    })
+    .sort((a, b) => b.achievement - a.achievement);
+
+  const rows = [
+    ["Rank", "SR Name", "Target", "Total Sales", "Achievement %"]
+  ];
+
+  ranking.forEach((sr, index) => {
+    rows.push([
+      index + 1,
+      sr.name,
+      sr.target,
+      sr.total,
+      sr.achievement.toFixed(2)
+    ]);
+  });
+
+  downloadCSV("BSCL_SR_Ranking.csv", rows);
+}
