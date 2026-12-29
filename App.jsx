@@ -7,17 +7,21 @@ import {
   getAuth
 } from "firebase/auth";
 import {
+  initializeApp,
+  deleteApp
+} from "firebase/app";
+import {
   collection,
   doc,
   getDoc,
   setDoc,
   updateDoc,
+  deleteDoc,
   onSnapshot,
   query,
   where,
   serverTimestamp
 } from "firebase/firestore";
-import { initializeApp, deleteApp } from "firebase/app";
 import { auth, db } from "./firebase";
 
 const ADMIN_EMAIL = "mobarokhossain7864@gmail.com";
@@ -32,31 +36,58 @@ const money = n =>
     maximumFractionDigits: 2
   });
 
-function workdaysLeft() {
-  const now = new Date();
-  const end = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-  let count = 0;
+const dateText = date => {
+  if (!date) return "";
+  return new Date(`${date}T00:00:00`).toLocaleDateString("en-GB");
+};
 
-  for (
-    let d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
-    d <= end;
-    d.setDate(d.getDate() + 1)
-  ) {
+const getWorkdays = (from, to) => {
+  let count = 0;
+  const d = new Date(`${from}T00:00:00`);
+  const end = new Date(`${to}T00:00:00`);
+
+  while (d <= end) {
     if (d.getDay() !== 5) count++;
+    d.setDate(d.getDate() + 1);
   }
   return count;
-}
+};
 
-function Button({ children, onClick, color = "#155eef", disabled = false }) {
+const monthEnd = date => {
+  const d = new Date(`${date}T00:00:00`);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate()).padStart(2, "0")}`;
+};
+
+const monthStart = date => `${date.slice(0, 7)}-01`;
+
+const remainingWorkdays = date => {
+  const end = monthEnd(date);
+  const d = new Date(`${date}T00:00:00`);
+  d.setDate(d.getDate() + 1);
+  if (d > new Date(`${end}T00:00:00`)) return 0;
+
+  const next = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return getWorkdays(next, end);
+};
+
+function Button({
+  children,
+  onClick,
+  type,
+  color = "#175cd3",
+  disabled = false
+}) {
   return (
     <button
-      type={onClick ? "button" : "submit"}
+      type={type || (onClick ? "button" : "submit")}
+      onClick={onClick}
+      disabled={disabled}
       style={{
-        background: disabled ? "#999" : color,
-        color: "white",
+        background: disabled ? "#98a2b3" : color,
+        color: "#fff",
         border: 0,
         borderRadius: 8,
-        padding: "11px 15px",
+        padding: "10px 14px",
         fontWeight: 600,
         cursor: disabled ? "not-allowed" : "pointer"
       }}
@@ -66,27 +97,28 @@ function Button({ children, onClick, color = "#155eef", disabled = false }) {
   );
 }
 
-function Field({ label, value, onChange, type = "text", placeholder = "" }) {
+function Field({
+  label,
+  value,
+  onChange,
+  type = "text",
+  placeholder = "",
+  required = false,
+  min,
+  step
+}) {
   return (
-    <label style={{ display: "block", marginBottom: 13, width: "100%" }}>
-      <div style={{ fontSize: 13, marginBottom: 5, color: "#344054" }}>
-        {label}
-      </div>
+    <label style={styles.field}>
+      <span>{label}</span>
       <input
         type={type}
-        value={value}
+        value={value ?? ""}
         onChange={e => onChange(e.target.value)}
         placeholder={placeholder}
-        style={{
-          width: "100%",
-          boxSizing: "border-box",
-          padding: 12,
-          border: "1px solid #cbd5e1",
-          borderRadius: 8,
-          fontSize: 16,
-          outlineColor: "#155eef",
-          background: "#fff"
-        }}
+        required={required}
+        min={min}
+        step={step}
+        style={styles.input}
       />
     </label>
   );
@@ -94,651 +126,1024 @@ function Field({ label, value, onChange, type = "text", placeholder = "" }) {
 
 function Card({ title, children }) {
   return (
-    <section style={{
-      background: "#fff",
-      padding: 16,
-      borderRadius: 12,
-      marginBottom: 14,
-      boxShadow: "0 1px 5px #00000012"
-    }}>
-      {title && <h3 style={{ margin: "0 0 13px", color: "#172b4d" }}>{title}</h3>}
+    <section style={styles.card}>
+      {title && <h3 style={{ marginTop: 0 }}>{title}</h3>}
       {children}
     </section>
   );
 }
 
-function Stat({ label, value }) {
+function Stat({ title, value, sub }) {
   return (
-    <div style={{
-      background: "#eef4ff",
-      borderRadius: 9,
-      padding: 12,
-      minWidth: 0
-    }}>
-      <div style={{ fontSize: 12, color: "#475467" }}>{label}</div>
-      <strong style={{ fontSize: 19, color: "#123b75" }}>{value}</strong>
+    <div style={styles.stat}>
+      <div style={{ color: "#475467", fontSize: 13 }}>{title}</div>
+      <strong style={{ fontSize: 22, display: "block", marginTop: 8 }}>
+        {value}
+      </strong>
+      {sub && <small>{sub}</small>}
     </div>
   );
 }
 
-export default function App() {
+function downloadCSV(filename, rows) {
+  const csv = rows.map(row =>
+    row.map(value =>
+      `"${String(value ?? "").replace(/"/g, '""')}"`
+    ).join(",")
+  ).join("\r\n");
+
+  const blob = new Blob(["\uFEFF", csv], {
+    type: "text/csv;charset=utf-8;"
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function getRangeSales(sales, from, to) {
+  return sales.filter(s => s.date >= from && s.date <= to);
+}
+
+function App() {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
-  const [users, setUsers] = useState([]);
-  const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [message, setMessage] = useState("");
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+
+  const [users, setUsers] = useState([]);
+  const [sales, setSales] = useState([]);
+
+  const [tab, setTab] = useState("dashboard");
 
   const [srName, setSrName] = useState("");
   const [srEmail, setSrEmail] = useState("");
   const [srPassword, setSrPassword] = useState("");
   const [srTarget, setSrTarget] = useState("");
 
-  const [saleAmount, setSaleAmount] = useState("");
+  const [targetInputs, setTargetInputs] = useState({});
   const [saleDate, setSaleDate] = useState(today());
-  const [targetEdits, setTargetEdits] = useState({});
+  const [saleAmount, setSaleAmount] = useState("");
+
+  const [reportFrom, setReportFrom] = useState(monthStart(today()));
+  const [reportTo, setReportTo] = useState(today());
+
+  const [historyFrom, setHistoryFrom] = useState(monthStart(today()));
+  const [historyTo, setHistoryTo] = useState(today());
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async currentUser => {
-      setUser(currentUser);
+    const stop = onAuthStateChanged(auth, async current => {
+      setUser(current);
       setProfile(null);
-      setLoading(true);
-      setError("");
 
-      if (!currentUser) {
+      if (!current) {
         setLoading(false);
         return;
       }
 
       try {
-        const ref = doc(db, "users", currentUser.uid);
-        let snap = await getDoc(ref);
+        const snap = await getDoc(doc(db, "users", current.uid));
 
-        if (!snap.exists() && currentUser.email?.toLowerCase() === ADMIN_EMAIL) {
-          const adminProfile = {
+        if (snap.exists()) {
+          setProfile({ uid: current.uid, ...snap.data() });
+        } else if (
+          current.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase()
+        ) {
+          const admin = {
             name: "Administrator",
-            email: ADMIN_EMAIL,
+            email: current.email,
             role: "admin",
             active: true,
-            target: 0,
             createdAt: serverTimestamp()
           };
-          await setDoc(ref, adminProfile);
-          snap = await getDoc(ref);
-        }
 
-        if (!snap.exists()) {
-          await signOut(auth);
-          setError("User profile not found. Contact administrator.");
-          setLoading(false);
-          return;
+          await setDoc(doc(db, "users", current.uid), admin);
+          setProfile({ uid: current.uid, ...admin });
+        } else {
+          setError("Your user profile was not found. Contact Admin.");
         }
-
-        const data = snap.data();
-        if (data.active === false) {
-          await signOut(auth);
-          setError("Your account is inactive.");
-          setLoading(false);
-          return;
-        }
-
-        setProfile({ id: snap.id, ...data });
-        setLoading(false);
       } catch (e) {
-        setError(e.message || "Unable to load profile.");
-        setLoading(false);
+        setError(e.message);
       }
+
+      setLoading(false);
     });
 
-    return () => unsubscribe();
+    return () => stop();
   }, []);
 
   useEffect(() => {
-    if (!user || !profile) return;
+    if (!profile?.active) return;
 
-    let stopUsers = () => {};
-    let stopSales = () => {};
+    let stopUsers;
+    let stopSales;
 
     if (profile.role === "admin") {
       stopUsers = onSnapshot(
         collection(db, "users"),
-        snap => setUsers(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+        snap => {
+          setUsers(
+            snap.docs.map(d => ({ uid: d.id, ...d.data() }))
+          );
+        },
         e => setError(e.message)
       );
 
       stopSales = onSnapshot(
         collection(db, "sales"),
-        snap => setSales(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+        snap => {
+          setSales(
+            snap.docs.map(d => ({ id: d.id, ...d.data() }))
+          );
+        },
         e => setError(e.message)
       );
     } else {
-      const q = query(
-        collection(db, "sales"),
-        where("userId", "==", user.uid)
-      );
       stopSales = onSnapshot(
-        q,
-        snap => setSales(snap.docs.map(d => ({ id: d.id, ...d.data() }))),
+        query(
+          collection(db, "sales"),
+          where("userId", "==", profile.uid)
+        ),
+        snap => {
+          setSales(
+            snap.docs.map(d => ({ id: d.id, ...d.data() }))
+          );
+        },
         e => setError(e.message)
       );
     }
 
     return () => {
-      stopUsers();
-      stopSales();
+      stopUsers?.();
+      stopSales?.();
     };
-  }, [user, profile]);
+  }, [profile]);
 
   const mySales = useMemo(
-    () => sales.filter(s => s.userId === user?.uid),
-    [sales, user]
+    () => sales.filter(s => s.userId === profile?.uid),
+    [sales, profile]
   );
 
-  const totalSales = mySales.reduce(
+  const myTotal = mySales.reduce(
     (sum, s) => sum + Number(s.amount || 0),
     0
   );
 
-  const target = Number(profile?.target || 0);
-  const gap = Math.max(0, target - totalSales);
-  const landing = target > 0 ? (totalSales / target) * 100 : 0;
-  const rdt = workdaysLeft() > 0 ? gap / workdaysLeft() : gap;
+  const myTarget = Number(profile?.target || 0);
+  const myGap = Math.max(0, myTarget - myTotal);
+  const myLanding = myTarget ? myTotal / myTarget * 100 : 0;
+  const remainingDays = remainingWorkdays(today());
+  const myRDT = remainingDays ? myGap / remainingDays : myGap;
 
-  async function login(e) {
+  const srUsers = users.filter(u => u.role === "sr");
+  const zoneTotal = sales.reduce(
+    (sum, s) => sum + Number(s.amount || 0),
+    0
+  );
+  const zoneTarget = srUsers
+    .filter(u => u.active)
+    .reduce((sum, u) => sum + Number(u.target || 0), 0);
+
+  async function handleLogin(e) {
     e.preventDefault();
     setError("");
+    setMessage("");
+
     try {
-      await signInWithEmailAndPassword(auth, email.trim(), password);
+      await signInWithEmailAndPassword(
+        auth,
+        email.trim(),
+        password
+      );
     } catch (e) {
       setError(e.message);
     }
   }
 
-  async function logout() {
-    await signOut(auth);
-    setProfile(null);
-    setUser(null);
+  async function handleLogout() {
+    setError("");
+    try {
+      await signOut(auth);
+      setProfile(null);
+      setUser(null);
+      setUsers([]);
+      setSales([]);
+    } catch (e) {
+      setError(e.message);
+    }
   }
 
-  async function addSR(e) {
+  async function handleAddSR(e) {
     e.preventDefault();
     setError("");
+    setMessage("");
+
+    if (!srName.trim() || !srEmail.trim() || !srPassword || !srTarget) {
+      setError("Please complete all SR fields.");
+      return;
+    }
+
+    if (Number(srTarget) < 0) {
+      setError("Target cannot be negative.");
+      return;
+    }
 
     let secondaryApp;
 
     try {
-      if (!srName.trim() || !srEmail.trim() || !srPassword || !srTarget) {
-        setError("Please complete all SR fields.");
-        return;
-      }
-
       secondaryApp = initializeApp(
         auth.app.options,
-        "secondary-" + Date.now()
+        `bscl-secondary-${Date.now()}`
       );
 
       const secondaryAuth = getAuth(secondaryApp);
+
       const credential = await createUserWithEmailAndPassword(
         secondaryAuth,
         srEmail.trim(),
         srPassword
       );
 
-      await setDoc(doc(db, "users", credential.user.uid), {
-        name: srName.trim(),
-        email: srEmail.trim(),
-        role: "sr",
-        active: true,
-        target: Number(srTarget),
-        createdAt: serverTimestamp()
-      });
+      await setDoc(
+        doc(db, "users", credential.user.uid),
+        {
+          name: srName.trim(),
+          email: srEmail.trim(),
+          role: "sr",
+          target: Number(srTarget),
+          active: true,
+          createdAt: serverTimestamp()
+        }
+      );
 
       await signOut(secondaryAuth);
+
       setSrName("");
       setSrEmail("");
       setSrPassword("");
       setSrTarget("");
-      alert("SR added successfully.");
+      setMessage("SR account created successfully.");
     } catch (e) {
       setError(e.message);
     } finally {
       if (secondaryApp) {
         try {
           await deleteApp(secondaryApp);
-        } catch {}
+        } catch {
+          // Secondary app may already be closed.
+        }
       }
     }
   }
 
-  async function saveSale(e) {
+  async function handleSaveSale(e) {
     e.preventDefault();
     setError("");
+    setMessage("");
 
     const amount = Number(saleAmount);
+
     if (!Number.isFinite(amount) || amount <= 0) {
-      setError("Enter a valid sales amount.");
+      setError("Enter a sales amount greater than zero.");
+      return;
+    }
+
+    if (saleDate > today()) {
+      setError("Future date sales cannot be entered.");
       return;
     }
 
     try {
-      const id = `${saleDate}_${user.uid}`;
+      const id = `${profile.uid}_${saleDate}`;
+
       await setDoc(
         doc(db, "sales", id),
         {
-          userId: user.uid,
-          srName: profile.name || profile.email,
+          userId: profile.uid,
+          srName: profile.name,
           date: saleDate,
           amount,
           updatedAt: serverTimestamp()
-        },
-        { merge: true }
+        }
       );
 
       setSaleAmount("");
-      alert("Daily sales saved.");
+      setMessage("Daily sales saved successfully.");
     } catch (e) {
       setError(e.message);
     }
   }
 
-  async function updateTarget(sr) {
-    const value = Number(targetEdits[sr.id]);
+  async function handleTargetSave(sr) {
+    setError("");
+    setMessage("");
+
+    const value = Number(targetInputs[sr.uid] ?? sr.target ?? 0);
+
     if (!Number.isFinite(value) || value < 0) {
       setError("Enter a valid target.");
       return;
     }
 
     try {
-      await updateDoc(doc(db, "users", sr.id), { target: value });
-      setTargetEdits(old => ({ ...old, [sr.id]: "" }));
+      await updateDoc(doc(db, "users", sr.uid), {
+        target: value,
+        updatedAt: serverTimestamp()
+      });
+      setMessage(`Target updated for ${sr.name}.`);
     } catch (e) {
       setError(e.message);
     }
   }
 
-  async function toggleSR(sr) {
+  async function handleToggleSR(sr) {
+    setError("");
+    setMessage("");
+
     try {
-      await updateDoc(doc(db, "users", sr.id), { active: !sr.active });
+      await updateDoc(doc(db, "users", sr.uid), {
+        active: !sr.active,
+        updatedAt: serverTimestamp()
+      });
+      setMessage(
+        `${sr.name} is now ${sr.active ? "inactive" : "active"}.`
+      );
     } catch (e) {
       setError(e.message);
     }
+  }
+
+  async function handleDeleteSR(sr) {
+    if (!window.confirm(
+      `Delete ${sr.name}'s Firestore profile? Their Authentication account and sales history will remain.`
+    )) return;
+
+    setError("");
+
+    try {
+      await deleteDoc(doc(db, "users", sr.uid));
+      setMessage("SR profile deleted. Authentication account must be removed separately by a Firebase administrator.");
+    } catch (e) {
+      setError(e.message);
+    }
+  }
+
+  const performance = useMemo(() => {
+    return srUsers.map(sr => {
+      const total = sales
+        .filter(s => s.userId === sr.uid)
+        .reduce((sum, s) => sum + Number(s.amount || 0), 0);
+
+      const target = Number(sr.target || 0);
+
+      return {
+        ...sr,
+        total,
+        landing: target ? total / target * 100 : 0,
+        gap: Math.max(0, target - total),
+        rdt: remainingDays ? Math.max(0, target - total) / remainingDays : Math.max(0, target - total)
+      };
+    });
+  }, [srUsers, sales, remainingDays]);
+
+  const reportSales = useMemo(
+    () => getRangeSales(sales, reportFrom, reportTo),
+    [sales, reportFrom, reportTo]
+  );
+
+  const historySales = useMemo(
+    () => getRangeSales(mySales, historyFrom, historyTo),
+    [mySales, historyFrom, historyTo]
+  );
+
+  const reportTotal = reportSales.reduce(
+    (sum, s) => sum + Number(s.amount || 0),
+    0
+  );
+
+  function exportSales() {
+    const rows = [["Date", "SR Name", "Email", "Sales Amount"]];
+    reportSales
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .forEach(s => {
+        const sr = users.find(u => u.uid === s.userId);
+        rows.push([s.date, s.srName, sr?.email || "", s.amount]);
+      });
+
+    downloadCSV("BSCL_Sales_Report.csv", rows);
+  }
+
+  function exportRanking() {
+    const rows = [[
+      "SR Name", "Email", "Status", "Target",
+      "Total Sales", "Landing %", "Gap", "RDT"
+    ]];
+
+    performance
+      .slice()
+      .sort((a, b) => b.landing - a.landing)
+      .forEach(sr => {
+        rows.push([
+          sr.name,
+          sr.email,
+          sr.active ? "Active" : "Inactive",
+          sr.target,
+          sr.total,
+          sr.landing.toFixed(2),
+          sr.gap,
+          sr.rdt.toFixed(2)
+        ]);
+      });
+
+    downloadCSV("BSCL_SR_Performance.csv", rows);
+  }
+
+  function exportWeekly() {
+    const d = new Date(`${today()}T00:00:00`);
+    const day = d.getDay();
+    const back = (day + 1) % 7;
+    const start = new Date(d);
+    start.setDate(d.getDate() - back);
+
+    const end = new Date(start);
+    end.setDate(start.getDate() + 5);
+
+    const format = x =>
+      `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
+
+    const from = format(start);
+    const to = format(end);
+
+    const rows = [["Date", "SR Name", "Sales Amount"]];
+    getRangeSales(sales, from, to)
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .forEach(s => rows.push([s.date, s.srName, s.amount]));
+
+    downloadCSV("BSCL_Weekly_Report.csv", rows);
+  }
+
+  function exportMyHistory() {
+    const rows = [["Date", "Sales Amount"]];
+    historySales
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .forEach(s => rows.push([s.date, s.amount]));
+
+    downloadCSV("My_Sales_History.csv", rows);
   }
 
   if (loading) {
-    return <main style={styles.page}>Loading BSCL Tools...</main>;
+    return <div style={styles.center}>Loading BSCL Tools...</div>;
   }
 
   if (!user || !profile) {
     return (
-      <main style={styles.page}>
-        <div style={styles.wrap}>
-          <h1 style={{ color: "#123b75" }}>BSCL Tools</h1>
-          <Card title="Login">
-            <form onSubmit={login}>
-              <Field label="Email" value={email} onChange={setEmail} type="email" />
-              <Field label="Password" value={password} onChange={setPassword} type="password" />
-              <Button>Login</Button>
-            </form>
-          </Card>
+      <main style={styles.loginPage}>
+        <Card title="BSCL Tools">
+          <p style={{ color: "#667085" }}>Sales Management System</p>
+
+          <form onSubmit={handleLogin}>
+            <Field
+              label="Email Address"
+              value={email}
+              onChange={setEmail}
+              type="email"
+              required
+            />
+            <Field
+              label="Password"
+              value={password}
+              onChange={setPassword}
+              type="password"
+              required
+            />
+            <Button type="submit">Login</Button>
+          </form>
+
           {error && <p style={styles.error}>{error}</p>}
-        </div>
+          {message && <p style={styles.success}>{message}</p>}
+        </Card>
       </main>
     );
   }
 
-  if (profile.role === "admin") {
-    const activeSRs = users.filter(u => u.role === "sr" && u.active !== false);
-    const zoneSales = sales.reduce((sum, s) => sum + Number(s.amount || 0), 0);
-    const zoneTarget = activeSRs.reduce((sum, u) => sum + Number(u.target || 0), 0);
-
+  if (!profile.active) {
     return (
-      <main style={styles.page}>
-        <div style={styles.wrap}>
-          <header style={styles.header}>
-            <div>
-              <h2 style={{ margin: 0 }}>BSCL Tools</h2>
-              <small>Admin Dashboard</small>
-            </div>
-            <Button color="#475467" onClick={logout}>Logout</Button>
-          </header>
-
-          <div style={styles.stats}>
-            <Stat label="Total SR" value={activeSRs.length} />
-            <Stat label="Zone Target" value={money(zoneTarget)} />
-            <Stat label="Zone Sales" value={money(zoneSales)} />
-            <Stat label="Landing %" value={zoneTarget ? `${(zoneSales / zoneTarget * 100).toFixed(1)}%` : "0%"} />
-          </div>
-
-          <Card title="Add New SR">
-            <form onSubmit={addSR}>
-              <Field label="SR Name" value={srName} onChange={setSrName} />
-              <Field label="SR Email" value={srEmail} onChange={setSrEmail} type="email" />
-              <Field label="Temporary Password" value={srPassword} onChange={setSrPassword} type="password" />
-              <Field label="Monthly Target" value={srTarget} onChange={setSrTarget} type="number" />
-              <Button>Add SR</Button>
-            </form>
-          </Card>
-
-          <Card title="SR Management">
-            {users.filter(u => u.role === "sr").map(sr => {
-              const srTotal = sales
-                .filter(s => s.userId === sr.id)
-                .reduce((sum, s) => sum + Number(s.amount || 0), 0);
-              const srTargetValue = Number(sr.target || 0);
-              const srLanding = srTargetValue ? srTotal / srTargetValue * 100 : 0;
-              const srGap = Math.max(0, srTargetValue - srTotal);
-
-              return (
-                <div key={sr.id} style={styles.srBox}>
-                  <strong>{sr.name || sr.email}</strong>
-                  <div style={styles.muted}>{sr.email}</div>
-                  <p>
-                    Target: {money(srTargetValue)} | Sales: {money(srTotal)}
-                  </p>
-                  <p>
-                    Landing: {srLanding.toFixed(1)}% | Gap: {money(srGap)}
-                  </p>
-                  <Field
-                    label="Change Target"
-                    type="number"
-                    value={targetEdits[sr.id] ?? ""}
-                    onChange={v => setTargetEdits(old => ({ ...old, [sr.id]: v }))}
-                  />
-                  <div style={styles.actions}>
-                    <Button onClick={() => updateTarget(sr)}>Save Target</Button>
-                    <Button
-                      color={sr.active === false ? "#067647" : "#b42318"}
-                      onClick={() => toggleSR(sr)}
-                    >
-                      {sr.active === false ? "Activate" : "Deactivate"}
-                    </Button>
-                  </div>
-                </div>
-              );
-            })}
-            {users.filter(u => u.role === "sr").length === 0 && <p>No SR added yet.</p>}
-          </Card>
-
-          
-          <Button onClick={() => exportSalesReport(sales, users)}>
-            <Button onClick={() => exportWeeklyReport(sales, users)}>
-  Export Weekly Report
-</Button>
-  Export Sales Excel
-</Button>
-
-<Button onClick={() => exportRanking(users, sales)}>
-  Export SR Ranking
-</Button>
-
-<Button onClick={() => window.print()}>
-  Print / Save PDF
-</Button>
-
-
-          <Card title="Zone Sales History">
-            {sales.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(s => (
-              <div key={s.id} style={styles.history}>
-                <strong>{s.srName || "SR"}</strong>
-                <span>{s.date}</span>
-                <strong>{money(s.amount)}</strong>
-              </div>
-            ))}
-            {sales.length === 0 && <p>No sales records yet.</p>}
-          </Card>
-
-          {error && <p style={styles.error}>{error}</p>}
-        </div>
+      <main style={styles.center}>
+        <h2>Account Inactive</h2>
+        <p>Please contact your administrator.</p>
+        <Button onClick={handleLogout} color="#475467">Logout</Button>
       </main>
     );
   }
 
   return (
-    <main style={styles.page}>
-      <div style={styles.wrap}>
-        <header style={styles.header}>
-          <div>
-            <h2 style={{ margin: 0 }}>BSCL Tools</h2>
-            <small>SR Dashboard — {profile.name || profile.email}</small>
-          </div>
-          <Button color="#475467" onClick={logout}>Logout</Button>
-        </header>
-
-        <div style={styles.stats}>
-          <Stat label="Monthly Target" value={money(target)} />
-          <Stat label="Total Sales" value={money(totalSales)} />
-          <Stat label="Landing %" value={`${landing.toFixed(1)}%`} />
-          <Stat label="Target Gap" value={money(gap)} />
-          <Stat label="RDT" value={money(rdt)} />
+    <main style={styles.app}>
+      <header style={styles.header}>
+        <div>
+          <h2 style={{ margin: 0 }}>BSCL Tools</h2>
+          <small>
+            {profile.name} · {profile.role.toUpperCase()}
+          </small>
         </div>
+        <Button onClick={handleLogout} color="#475467">
+          Logout
+        </Button>
+      </header>
 
-        <Card title="Daily Sales Entry">
-          <form onSubmit={saveSale}>
-            <Field label="Sales Date" type="date" value={saleDate} onChange={setSaleDate} />
-            <Field label="Daily Sales Amount" type="number" value={saleAmount} onChange={setSaleAmount} />
-            <Button>Save Daily Sales</Button>
-          </form>
-        </Card>
+      {error && (
+        <div style={styles.errorBox}>
+          {error}
+          <button style={styles.dismiss} onClick={() => setError("")}>×</button>
+        </div>
+      )}
 
-        <Card title="Target Achievement">
-          {[70, 80, 90, 100].map(percent => {
-            const milestone = target * percent / 100;
-            const remaining = Math.max(0, milestone - totalSales);
-            return (
-              <div key={percent} style={styles.history}>
-                <strong>{percent}%</strong>
-                <span>Required: {money(milestone)}</span>
-                <strong>Remaining: {money(remaining)}</strong>
+      {message && (
+        <div style={styles.successBox}>
+          {message}
+          <button style={styles.dismiss} onClick={() => setMessage("")}>×</button>
+        </div>
+      )}
+
+      {profile.role === "admin" ? (
+        <>
+          <nav style={styles.nav}>
+            <Button onClick={() => setTab("dashboard")}>Dashboard</Button>
+            <Button onClick={() => setTab("sr")}>SR Management</Button>
+            <Button onClick={() => setTab("reports")}>Reports</Button>
+          </nav>
+
+          {tab === "dashboard" && (
+            <>
+              <h2>Zone Dashboard</h2>
+
+              <div style={styles.grid}>
+                <Stat title="Total SR" value={srUsers.length} />
+                <Stat title="Active SR" value={srUsers.filter(s => s.active).length} />
+                <Stat title="Zone Target" value={money(zoneTarget)} />
+                <Stat title="Zone Sales" value={money(zoneTotal)} />
+                <Stat
+                  title="Zone Landing"
+                  value={`${zoneTarget ? (zoneTotal / zoneTarget * 100).toFixed(2) : "0.00"}%`}
+                />
               </div>
-            );
-          })}
-        </Card>
 
-        <Card title="My Daily Sales History">
-          {mySales.slice().sort((a, b) => (b.date || "").localeCompare(a.date || "")).map(s => (
-            <div key={s.id} style={styles.history}>
-              <span>{s.date}</span>
-              <strong>{money(s.amount)}</strong>
+              <Card title="SR Performance">
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th>SR Name</th>
+                        <th>Target</th>
+                        <th>Total Sales</th>
+                        <th>Landing</th>
+                        <th>Gap</th>
+                        <th>RDT</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {performance.map(sr => (
+                        <tr key={sr.uid}>
+                          <td>{sr.name}</td>
+                          <td>{money(sr.target)}</td>
+                          <td>{money(sr.total)}</td>
+                          <td>{sr.landing.toFixed(2)}%</td>
+                          <td>{money(sr.gap)}</td>
+                          <td>{money(sr.rdt)}</td>
+                          <td>{sr.active ? "Active" : "Inactive"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+
+              <Card title="Achievement Summary">
+                {[70, 80, 90, 100].map(percent => {
+                  const achieved = performance.filter(
+                    s => s.target > 0 && s.landing >= percent
+                  ).length;
+
+                  return (
+                    <p key={percent}>
+                      {percent}% milestone achieved by {achieved} of {srUsers.length} SRs
+                    </p>
+                  );
+                })}
+              </Card>
+            </>
+          )}
+
+          {tab === "sr" && (
+            <>
+              <Card title="Create New SR Account">
+                <form onSubmit={handleAddSR}>
+                  <Field
+                    label="SR Name"
+                    value={srName}
+                    onChange={setSrName}
+                    required
+                  />
+                  <Field
+                    label="SR Email"
+                    value={srEmail}
+                    onChange={setSrEmail}
+                    type="email"
+                    required
+                  />
+                  <Field
+                    label="Temporary Password"
+                    value={srPassword}
+                    onChange={setSrPassword}
+                    type="password"
+                    required
+                  />
+                  <Field
+                    label="Monthly Target"
+                    value={srTarget}
+                    onChange={setSrTarget}
+                    type="number"
+                    min="0"
+                    required
+                  />
+                  <Button type="submit">Create SR</Button>
+                </form>
+              </Card>
+
+              <Card title="Manage SR Accounts">
+                {srUsers.length === 0 && <p>No SR accounts found.</p>}
+
+                {srUsers.map(sr => (
+                  <div key={sr.uid} style={styles.srBox}>
+                    <div style={styles.srHeader}>
+                      <div>
+                        <h3 style={{ margin: "0 0 5px" }}>{sr.name}</h3>
+                        <small>{sr.email}</small>
+                        <p style={{ marginBottom: 0 }}>
+                          Status: <strong>{sr.active ? "Active" : "Inactive"}</strong>
+                        </p>
+                      </div>
+                    </div>
+
+                    <Field
+                      label="Monthly Target"
+                      type="number"
+                      min="0"
+                      value={targetInputs[sr.uid] ?? String(sr.target ?? 0)}
+                      onChange={value =>
+                        setTargetInputs(old => ({
+                          ...old,
+                          [sr.uid]: value
+                        }))
+                      }
+                    />
+
+                    <div style={styles.actions}>
+                      <Button onClick={() => handleTargetSave(sr)}>
+                        Save Target
+                      </Button>
+                      <Button
+                        onClick={() => handleToggleSR(sr)}
+                        color="#475467"
+                      >
+                        {sr.active ? "Deactivate" : "Activate"}
+                      </Button>
+                      <Button
+                        onClick={() => handleDeleteSR(sr)}
+                        color="#b42318"
+                      >
+                        Delete Profile
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </Card>
+            </>
+          )}
+
+          {tab === "reports" && (
+            <>
+              <Card title="Report Date Range">
+                <Field
+                  label="From Date"
+                  type="date"
+                  value={reportFrom}
+                  onChange={setReportFrom}
+                />
+                <Field
+                  label="To Date"
+                  type="date"
+                  value={reportTo}
+                  onChange={setReportTo}
+                />
+
+                <Stat title="Sales in Selected Period" value={money(reportTotal)} />
+                <Stat title="Number of Entries" value={reportSales.length} />
+
+                <div style={styles.actions}>
+                  <Button
+                    onClick={exportSales}
+                    disabled={reportFrom > reportTo}
+                  >
+                    Export Date Range Sales
+                  </Button>
+                  <Button onClick={exportWeekly}>
+                    Export Weekly Report
+                  </Button>
+                  <Button onClick={exportRanking}>
+                    Export SR Ranking
+                  </Button>
+                  <Button onClick={() => window.print()} color="#475467">
+                    Print / Save PDF
+                  </Button>
+                </div>
+              </Card>
+
+              <Card title="Zone Sales History">
+                <div style={styles.tableWrap}>
+                  <table style={styles.table}>
+                    <thead>
+                      <tr>
+                        <th>Date</th>
+                        <th>SR Name</th>
+                        <th>Sales</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {reportSales
+                        .slice()
+                        .sort((a, b) => b.date.localeCompare(a.date))
+                        .map(s => (
+                          <tr key={s.id}>
+                            <td>{dateText(s.date)}</td>
+                            <td>{s.srName}</td>
+                            <td>{money(s.amount)}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+            </>
+          )}
+        </>
+      ) : (
+        <>
+          <h2>My Performance</h2>
+
+          <div style={styles.grid}>
+            <Stat title="Monthly Target" value={money(myTarget)} />
+            <Stat title="Total Sales" value={money(myTotal)} />
+            <Stat title="Landing" value={`${myLanding.toFixed(2)}%`} />
+            <Stat title="Target Gap" value={money(myGap)} />
+            <Stat title="Remaining Working Days" value={remainingDays} />
+            <Stat title="Required Daily Target (RDT)" value={money(myRDT)} />
+          </div>
+
+          <Card title="Achievement Milestones">
+            {[70, 80, 90, 100].map(percent => {
+              const milestone = myTarget * percent / 100;
+              const remaining = Math.max(0, milestone - myTotal);
+              const achieved = myTarget > 0 && myTotal >= milestone;
+
+              return (
+                <div key={percent} style={styles.milestone}>
+                  <strong>{percent}% Target</strong>
+                  <span>Goal: {money(milestone)}</span>
+                  <span>
+                    {achieved ? "Achieved" : `Remaining: ${money(remaining)}`}
+                  </span>
+                </div>
+              );
+            })}
+          </Card>
+
+          <Card title="Enter Daily Sales">
+            <form onSubmit={handleSaveSale}>
+              <Field
+                label="Sales Date"
+                type="date"
+                value={saleDate}
+                onChange={setSaleDate}
+                required
+              />
+              <Field
+                label="Daily Sales Amount"
+                type="number"
+                min="0.01"
+                step="0.01"
+                value={saleAmount}
+                onChange={setSaleAmount}
+                required
+              />
+              <Button type="submit">Save Daily Sales</Button>
+            </form>
+            <small>
+              Saving sales for the same date updates that day's entry.
+            </small>
+          </Card>
+
+          <Card title="My Sales History">
+            <Field
+              label="From Date"
+              type="date"
+              value={historyFrom}
+              onChange={setHistoryFrom}
+            />
+            <Field
+              label="To Date"
+              type="date"
+              value={historyTo}
+              onChange={setHistoryTo}
+            />
+
+            <div style={styles.actions}>
+              <Button
+                onClick={exportMyHistory}
+                disabled={historyFrom > historyTo}
+              >
+                Export My History
+              </Button>
             </div>
-          ))}
-          {mySales.length === 0 && <p>No sales entered yet.</p>}
-        </Card>
 
-        {error && <p style={styles.error}>{error}</p>}
-      </div>
+            <div style={styles.tableWrap}>
+              <table style={styles.table}>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Sales Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {historySales
+                    .slice()
+                    .sort((a, b) => b.date.localeCompare(a.date))
+                    .map(s => (
+                      <tr key={s.id}>
+                        <td>{dateText(s.date)}</td>
+                        <td>{money(s.amount)}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
     </main>
   );
 }
 
 const styles = {
-  page: {
-    minHeight: "100vh",
-    background: "#f3f6fb",
-    padding: 14,
-    fontFamily: "Arial, sans-serif",
-    color: "#172b4d"
+  app: {
+    maxWidth: 1200,
+    margin: "0 auto",
+    padding: 16,
+    color: "#101828",
+    fontFamily: "Arial, sans-serif"
   },
-  wrap: {
-    maxWidth: 850,
-    margin: "0 auto"
+  loginPage: {
+    maxWidth: 430,
+    margin: "45px auto",
+    padding: 16,
+    fontFamily: "Arial, sans-serif"
+  },
+  center: {
+    textAlign: "center",
+    padding: 35,
+    fontFamily: "Arial, sans-serif"
   },
   header: {
     display: "flex",
-    alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
-    marginBottom: 18,
-    padding: 14,
+    alignItems: "center",
+    gap: 12,
+    flexWrap: "wrap",
+    borderBottom: "1px solid #eaecf0",
+    paddingBottom: 14
+  },
+  nav: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 8,
+    margin: "18px 0"
+  },
+  card: {
     background: "#fff",
-    borderRadius: 12
-  },
-  stats: {
-    display: "grid",
-    gridTemplateColumns: "repeat(auto-fit, minmax(135px, 1fr))",
-    gap: 10,
-    marginBottom: 14
-  },
-  srBox: {
     border: "1px solid #e4e7ec",
-    borderRadius: 9,
-    padding: 12,
-    marginBottom: 12
+    borderRadius: 12,
+    padding: 16,
+    margin: "16px 0",
+    boxShadow: "0 2px 8px #10182808"
   },
-  muted: {
-    color: "#667085",
-    fontSize: 13,
-    marginTop: 4
+  field: {
+    display: "flex",
+    flexDirection: "column",
+    gap: 6,
+    marginBottom: 14,
+    fontSize: 14,
+    fontWeight: 600
+  },
+  input: {
+    width: "100%",
+    boxSizing: "border-box",
+    padding: 12,
+    border: "1px solid #d0d5dd",
+    borderRadius: 8,
+    fontSize: 16,
+    background: "#fff",
+    color: "#101828"
+  },
+  grid: {
+    display: "grid",
+    gridTemplateColumns: "repeat(auto-fit,minmax(145px,1fr))",
+    gap: 12
+  },
+  stat: {
+    background: "#f9fafb",
+    border: "1px solid #eaecf0",
+    borderRadius: 10,
+    padding: 15,
+    minWidth: 0
   },
   actions: {
     display: "flex",
+    flexWrap: "wrap",
     gap: 8,
-    flexWrap: "wrap"
+    marginTop: 10
   },
-  history: {
+  srBox: {
+    border: "1px solid #eaecf0",
+    borderRadius: 10,
+    padding: 14,
+    marginBottom: 12
+  },
+  srHeader: {
     display: "flex",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: 8,
+    marginBottom: 12
+  },
+  milestone: {
+    display: "flex",
+    flexWrap: "wrap",
     justifyContent: "space-between",
     gap: 8,
     padding: "10px 0",
-    borderBottom: "1px solid #eaecf0",
-    fontSize: 13,
-    flexWrap: "wrap"
+    borderBottom: "1px solid #eaecf0"
+  },
+  tableWrap: {
+    width: "100%",
+    overflowX: "auto"
+  },
+  table: {
+    width: "100%",
+    minWidth: 570,
+    borderCollapse: "collapse",
+    textAlign: "left"
   },
   error: {
     color: "#b42318",
-    background: "#fee4e2",
+    overflowWrap: "anywhere"
+  },
+  success: {
+    color: "#067647",
+    overflowWrap: "anywhere"
+  },
+  errorBox: {
+    marginTop: 12,
     padding: 12,
-    borderRadius: 8
+    borderRadius: 8,
+    background: "#fef3f2",
+    color: "#b42318",
+    overflowWrap: "anywhere"
+  },
+  successBox: {
+    marginTop: 12,
+    padding: 12,
+    borderRadius: 8,
+    background: "#ecfdf3",
+    color: "#067647",
+    overflowWrap: "anywhere"
+  },
+  dismiss: {
+    float: "right",
+    border: 0,
+    background: "transparent",
+    fontSize: 20,
+    cursor: "pointer"
   }
 };
-function downloadCSV(filename, rows) {
-  const csv = rows
-    .map(row =>
-      row.map(value =>
-        `"${String(value ?? "").replace(/"/g, '""')}"`
-      ).join(",")
-    )
-    .join("\n");
 
-  const blob = new Blob(["\uFEFF" + csv], {
-    type: "text/csv;charset=utf-8;"
-  });
-
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
-function exportSalesReport(sales, users) {
-  const rows = [
-    ["SR Name", "Date", "Daily Sales"]
-  ];
-
-  sales.forEach(sale => {
-    const sr = users.find(u => u.id === sale.userId);
-    rows.push([
-      sr?.name || sale.srName || "SR",
-      sale.date,
-      Number(sale.amount || 0)
-    ]);
-  });
-
-  downloadCSV("BSCL_Sales_Report.csv", rows);
-}
-
-function exportRanking(users, sales) {
-  const ranking = users
-    .filter(u => u.role === "sr" && u.active !== false)
-    .map(u => {
-      const total = sales
-        .filter(s => s.userId === u.id)
-        .reduce((sum, s) => sum + Number(s.amount || 0), 0);
-
-      const target = Number(u.target || 0);
-
-      return {
-        name: u.name || u.email,
-        target,
-        total,
-        achievement: target ? total / target * 100 : 0
-      };
-    })
-    .sort((a, b) => b.achievement - a.achievement);
-
-  const rows = [
-    ["Rank", "SR Name", "Target", "Total Sales", "Achievement %"]
-  ];
-
-  ranking.forEach((sr, index) => {
-    rows.push([
-      index + 1,
-      sr.name,
-      sr.target,
-      sr.total,
-      sr.achievement.toFixed(2)
-    ]);
-  });
-
-  downloadCSV("BSCL_SR_Ranking.csv", rows);
-}
-
-function exportWeeklyReport(sales, users) {
-  const now = new Date();
-  const day = now.getDay();
-
-  // Saturday is the start of the working week
-  const diff = (day + 1) % 7;
-  const start = new Date(now);
-  start.setDate(now.getDate() - diff);
-  start.setHours(0, 0, 0, 0);
-
-  const end = new Date(start);
-  end.setDate(start.getDate() + 5);
-  end.setHours(23, 59, 59, 999);
-
-  const startDate = [
-    start.getFullYear(),
-    String(start.getMonth() + 1).padStart(2, "0"),
-    String(start.getDate()).padStart(2, "0")
-  ].join("-");
-
-  const endDate = [
-    end.getFullYear(),
-    String(end.getMonth() + 1).padStart(2, "0"),
-    String(end.getDate()).padStart(2, "0")
-  ].join("-");
-
-  const weeklySales = sales.filter(
-    s => s.date >= startDate && s.date <= endDate
-  );
-
-  const rows = [
-    ["SR Name", "Weekly Sales", "Weekly Entries"]
-  ];
-
-  users
-    .filter(u => u.role === "sr")
-    .forEach(sr => {
-      const records = weeklySales.filter(
-        s => s.userId === sr.id
-      );
-
-      const total = records.reduce(
-        (sum, s) => sum + Number(s.amount || 0),
-        0
-      );
-
-      rows.push([
-        sr.name || sr.email,
-        total,
-        records.length
-      ]);
-    });
-
-  downloadCSV("BSCL_Weekly_Report.csv", rows);
-}
+export default App;
