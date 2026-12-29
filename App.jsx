@@ -50,9 +50,7 @@ function workdaysLeft() {
 function Button({ children, onClick, color = "#155eef", disabled = false }) {
   return (
     <button
-      type="button"
-      onClick={onClick}
-      disabled={disabled}
+      type={onClick ? "button" : "submit"}
       style={{
         background: disabled ? "#999" : color,
         color: "white",
