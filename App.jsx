@@ -464,6 +464,9 @@ export default function App() {
 
           
           <Button onClick={() => exportSalesReport(sales, users)}>
+            <Button onClick={() => exportWeeklyReport(sales, users)}>
+  Export Weekly Report
+</Button>
   Export Sales Excel
 </Button>
 
@@ -682,4 +685,60 @@ function exportRanking(users, sales) {
   });
 
   downloadCSV("BSCL_SR_Ranking.csv", rows);
+}
+
+function exportWeeklyReport(sales, users) {
+  const now = new Date();
+  const day = now.getDay();
+
+  // Saturday is the start of the working week
+  const diff = (day + 1) % 7;
+  const start = new Date(now);
+  start.setDate(now.getDate() - diff);
+  start.setHours(0, 0, 0, 0);
+
+  const end = new Date(start);
+  end.setDate(start.getDate() + 5);
+  end.setHours(23, 59, 59, 999);
+
+  const startDate = [
+    start.getFullYear(),
+    String(start.getMonth() + 1).padStart(2, "0"),
+    String(start.getDate()).padStart(2, "0")
+  ].join("-");
+
+  const endDate = [
+    end.getFullYear(),
+    String(end.getMonth() + 1).padStart(2, "0"),
+    String(end.getDate()).padStart(2, "0")
+  ].join("-");
+
+  const weeklySales = sales.filter(
+    s => s.date >= startDate && s.date <= endDate
+  );
+
+  const rows = [
+    ["SR Name", "Weekly Sales", "Weekly Entries"]
+  ];
+
+  users
+    .filter(u => u.role === "sr")
+    .forEach(sr => {
+      const records = weeklySales.filter(
+        s => s.userId === sr.id
+      );
+
+      const total = records.reduce(
+        (sum, s) => sum + Number(s.amount || 0),
+        0
+      );
+
+      rows.push([
+        sr.name || sr.email,
+        total,
+        records.length
+      ]);
+    });
+
+  downloadCSV("BSCL_Weekly_Report.csv", rows);
 }
