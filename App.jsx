@@ -570,31 +570,42 @@ function App() {
         ]);
       });
 
-    downloadCSV("BSCL_SR_Performance.csv", rows);
+  async function downloadCSV(filename, rows) {
+  try {
+    const csv = "\uFEFF" + rows.map(row =>
+      row.map(value =>
+        `"${String(value ?? "").replace(/"/g, '""')}"`
+      ).join(",")
+    ).join("\r\n");
+
+    if (Capacitor.isNativePlatform()) {
+      const file = await Filesystem.writeFile({
+        path: filename,
+        data: csv,
+        directory: Directory.Cache,
+        encoding: Encoding.UTF8
+      });
+
+      await Share.share({
+        title: filename,
+        url: file.uri,
+        dialogTitle: "Save Sales Report"
+      });
+      return;
+    }
+
+    const blob = new Blob([csv], {
+      type: "text/csv;charset=utf-8;"
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    URL.revokeObjectURL(url);
+  } catch (error) {
+    alert("Report export failed: " + error.message);
   }
-
-  function exportWeekly() {
-    const d = new Date(`${today()}T00:00:00`);
-    const day = d.getDay();
-    const back = (day + 1) % 7;
-    const start = new Date(d);
-    start.setDate(d.getDate() - back);
-
-    const end = new Date(start);
-    end.setDate(start.getDate() + 5);
-
-    const format = x =>
-      `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`;
-
-    const from = format(start);
-    const to = format(end);
-
-    const rows = [["Date", "SR Name", "Sales Amount"]];
-    getRangeSales(sales, from, to)
-      .sort((a, b) => a.date.localeCompare(b.date))
-      .forEach(s => rows.push([s.date, s.srName, s.amount]));
-
-    downloadCSV("BSCL_Weekly_Report.csv", rows);
   }
 
   function exportMyHistory() {
